@@ -45,17 +45,22 @@ const pass = (text) => console.log(`ok  ${text}`);
 const errorText = () => page.locator('#error').innerText();
 
 /** Draws a test picture in the page: a red disc on blue. */
-const draw = (width, height, type = 'image/png') =>
-  page.evaluate(async ([w, h, t]) => {
+const draw = (width, height, type = 'image/png', leftover = false) =>
+  page.evaluate(async ([w, h, t, extra]) => {
     const canvas = new OffscreenCanvas(w, h);
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#1030c0';
     ctx.fillRect(0, 0, w, h);
+    if (extra) {
+      // Something the stand-in model wrongly keeps, touching the disc.
+      ctx.fillStyle = '#80c818';
+      ctx.fillRect(w * 0.3, h * 0.75, w * 0.4, h * 0.25);
+    }
     ctx.fillStyle = '#e02010';
     ctx.arc(w / 2, h / 2, Math.min(w, h) / 3, 0, 7);
     ctx.fill();
     return [...new Uint8Array(await (await canvas.convertToBlob({ type: t })).arrayBuffer())];
-  }, [width, height, type]).then((bytes) => Buffer.from(bytes));
+  }, [width, height, type, leftover]).then((bytes) => Buffer.from(bytes));
 
 const choose = (name, mimeType, buffer) => page.setInputFiles('#file', { name, mimeType, buffer });
 
@@ -183,6 +188,8 @@ try {
     await page.mouse.move(box.x + x + 12, box.y + y);
     await page.mouse.up();
   };
+  await page.uncheck('#smart');
+  await page.check('input[value="restore"]');
   await dab(4, 4);
   await page.check('input[value="erase"]');
   await dab(box.width / 2, box.height / 2);
@@ -231,6 +238,41 @@ try {
   assert.deepEqual(problems, []);
   pass('no console errors or warnings');
 
+  // Smart touch-up: a rough highlight removes all of a leftover, and only that
+  if (!args.image) {
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.check('input[value="none"]');
+    await page.click('#again');
+    await choose('leftover.png', 'image/png', await draw(1200, 900, 'image/png', true));
+    await page.click('#yoink');
+    await page.waitForSelector('#download:visible');
+    const dirty = await save('leftover.png');
+    await page.click('#edit');
+    await page.check('#smart');
+    await page.check('input[value="erase"]');
+    await page.locator('#cutout').scrollIntoViewIfNeeded();
+    const area = await page.locator('#cutout').boundingBox();
+    // This also strays onto the disc.
+    await page.mouse.move(area.x + area.width * 0.4, area.y + area.height * 0.8);
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width * 0.6, area.y + area.height * 0.9, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForSelector('#stage.thinking');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: `${out}/5-thinking.png` });
+    await page.waitForSelector('#stage:not(.thinking)');
+    await page.screenshot({ path: `${out}/6-smart.png` });
+    const clean = await save('smart.png');
+    const disc = Math.PI * 300 ** 2 / (1200 * 900);
+    assert.ok(dirty.solid > disc + 0.05, `the leftover was missing: ${dirty.solid}`);
+    assert.ok(Math.abs(clean.solid - disc) < 0.006, `${clean.solid} is solid, but the disc is ${disc}`);
+    await page.click('#undo');
+    const again = await save('smart-undone.png');
+    assert.ok(Math.abs(again.solid - dirty.solid) < 0.001);
+    assert.deepEqual(problems, []);
+    pass(`smart touch-up: solid area ${(dirty.solid * 100).toFixed(1)}% to ${(clean.solid * 100).toFixed(1)}%, true disc ${(disc * 100).toFixed(1)}%`);
+  }
+
   // Failed download, then a retry that works
   if (!args.real) {
     const fresh = await context.newPage();
@@ -250,7 +292,7 @@ try {
   console.log(`\nPASSED (${args.real ? 'real model' : 'STAND-IN model'}, ${args.device})`);
 } catch (error) {
   await page.screenshot({ path: `${out}/failure.png`, fullPage: true }).catch(() => {});
-  console.error('\nFAILED', error, '\nConsole:', problems);
+  console.error('\nFAILED', error, '\nConsole:', problems.slice(0, 8).map((p) => p.slice(0, 400)));
   process.exitCode = 1;
 } finally {
   clearTimeout(limit);

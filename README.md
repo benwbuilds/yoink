@@ -9,7 +9,7 @@ Images never leave your device. The only external download is the model files
 
 - Add a PNG, JPG or WebP by dropping, choosing or pasting it
 - Runs on WebGPU where available, otherwise on the CPU
-- Restore missed parts or erase leftovers with a touch-up brush
+- Roughly highlight leftovers or missing parts, and it finds their edges
 - Compare before and after with a slider
 - Keep the background transparent, or replace it with a colour or image
 - Download a PNG at the original dimensions

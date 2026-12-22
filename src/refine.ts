@@ -1,6 +1,6 @@
 /** The model always works on a 1024 × 1024 image. */
 export const SIZE = 1024;
-const COUNT = SIZE * SIZE;
+export const COUNT = SIZE * SIZE;
 
 const EPSILON = 4e-4;
 /** Mask values around this level become the edge. */
@@ -15,24 +15,34 @@ const smoothstep = (from: number, to: number, v: number) => {
 };
 
 /** Averages each value with its neighbours, across and then down. */
-function blur(input: Float32Array, radius: number): Float32Array {
+export function blur(input: Float32Array, radius: number): Float32Array {
   const across = new Float32Array(COUNT);
-  const output = new Float32Array(COUNT);
-  const pass = (from: Float32Array, to: Float32Array, step: number, line: number) => {
-    for (let l = 0; l < SIZE; l++) {
-      const start = l * line;
-      let sum = 0;
-      let count = 0;
-      for (let i = 0; i < radius; i++) (sum += from[start + i * step]), count++;
-      for (let i = 0; i < SIZE; i++) {
-        if (i + radius < SIZE) (sum += from[start + (i + radius) * step]), count++;
-        if (i - radius > 0) (sum -= from[start + (i - radius - 1) * step]), count--;
-        to[start + i * step] = sum / count;
-      }
+  for (let start = 0; start < COUNT; start += SIZE) {
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < radius; i++) (sum += input[start + i]), count++;
+    for (let i = 0; i < SIZE; i++) {
+      if (i + radius < SIZE) (sum += input[start + i + radius]), count++;
+      if (i - radius > 0) (sum -= input[start + i - radius - 1]), count--;
+      across[start + i] = sum / count;
     }
+  }
+  // Going down one row at a time is much faster than one column at a time.
+  const output = new Float32Array(COUNT);
+  const sums = new Float64Array(SIZE);
+  let count = 0;
+  const addRow = (row: number, sign: number) => {
+    const start = row * SIZE;
+    for (let x = 0; x < SIZE; x++) sums[x] += sign * across[start + x];
+    count += sign;
   };
-  pass(input, across, 1, SIZE);
-  pass(across, output, SIZE, 1);
+  for (let y = 0; y < radius; y++) addRow(y, 1);
+  for (let y = 0; y < SIZE; y++) {
+    if (y + radius < SIZE) addRow(y + radius, 1);
+    if (y - radius > 0) addRow(y - radius - 1, -1);
+    const start = y * SIZE;
+    for (let x = 0; x < SIZE; x++) output[start + x] = sums[x] / count;
+  }
   return output;
 }
 
@@ -85,6 +95,71 @@ export function fillHoles(mask: Float32Array) {
   }
 }
 
+function times(a: Float32Array, b: Float32Array): Float32Array {
+  const product = new Float32Array(COUNT);
+  for (let i = 0; i < COUNT; i++) product[i] = a[i] * b[i];
+  return product;
+}
+
+export function splitChannels(rgba: Uint8ClampedArray): Float32Array[] {
+  return [0, 1, 2].map((c) => {
+    const channel = new Float32Array(COUNT);
+    for (let i = 0; i < COUNT; i++) channel[i] = rgba[i * 4 + c] / 255;
+    return channel;
+  });
+}
+
+/** The part of the guided filter that depends only on the picture. */
+export function createGuide(rgb: Float32Array[], radius: number) {
+  return {
+    rgb,
+    radius,
+    means: rgb.map((c) => blur(c, radius)),
+    products: [[0, 0], [0, 1], [0, 2], [1, 1], [1, 2], [2, 2]].map(([a, b]) => blur(times(rgb[a], rgb[b]), radius)),
+  };
+}
+
+/**
+ * Describes a mask near each point as a function of the picture's colour, by
+ * solving a 3 × 3 system there. The result follows the picture's edges.
+ */
+export function guidedFilter(guide: ReturnType<typeof createGuide>, mask: Float32Array, epsilon: number) {
+  const { rgb, radius } = guide;
+  const [rr, rg, rb, gg, gb, bb] = guide.products;
+  const [meanR, meanG, meanB] = guide.means;
+  const meanM = blur(mask, radius);
+  const [covR, covG, covB] = rgb.map((c) => blur(times(c, mask), radius));
+  const [slopeR, slopeG, slopeB] = rgb.map(() => new Float32Array(COUNT));
+  const offset = new Float32Array(COUNT);
+  for (let i = 0; i < COUNT; i++) {
+    const r = meanR[i];
+    const g = meanG[i];
+    const b = meanB[i];
+    const m = meanM[i];
+    const a11 = rr[i] - r * r + epsilon;
+    const a12 = rg[i] - r * g;
+    const a13 = rb[i] - r * b;
+    const a22 = gg[i] - g * g + epsilon;
+    const a23 = gb[i] - g * b;
+    const a33 = bb[i] - b * b + epsilon;
+    const v1 = covR[i] - r * m;
+    const v2 = covG[i] - g * m;
+    const v3 = covB[i] - b * m;
+    const c11 = a22 * a33 - a23 * a23;
+    const c12 = a13 * a23 - a12 * a33;
+    const c13 = a12 * a23 - a13 * a22;
+    const determinant = a11 * c11 + a12 * c12 + a13 * c13;
+    const s1 = (c11 * v1 + c12 * v2 + c13 * v3) / determinant;
+    const s2 = (c12 * v1 + (a11 * a33 - a13 * a13) * v2 + (a12 * a13 - a11 * a23) * v3) / determinant;
+    const s3 = (c13 * v1 + (a12 * a13 - a11 * a23) * v2 + (a11 * a22 - a12 * a12) * v3) / determinant;
+    slopeR[i] = s1;
+    slopeG[i] = s2;
+    slopeB[i] = s3;
+    offset[i] = m - s1 * r - s2 * g - s3 * b;
+  }
+  return { slopes: [slopeR, slopeG, slopeB].map((s) => blur(s, radius)), offsets: blur(offset, radius) };
+}
+
 /** Spreads the colours of the chosen pixels outwards into the others. */
 function spread(rgb: Float32Array[], chosen: Float32Array): { rgb: Float32Array[]; known: Float32Array } {
   const known = new Float32Array(COUNT);
@@ -93,7 +168,7 @@ function spread(rgb: Float32Array[], chosen: Float32Array): { rgb: Float32Array[
   for (const radius of [6, 14, 32]) {
     const weight = blur(chosen, radius);
     rgb.forEach((channel, c) => {
-      const total = blur(channel.map((v, i) => v * chosen[i]), radius);
+      const total = blur(times(channel, chosen), radius);
       for (let i = 0; i < COUNT; i++) {
         if (known[i] < 1 && weight[i] > 0.02) result[c][i] = total[i] / weight[i];
       }
@@ -117,57 +192,19 @@ const FIELDS = 11;
  * mix of subject and background, so the background's share is then removed.
  */
 export function createRefiner(mask: Float32Array, small: Uint8ClampedArray, width: number, height: number) {
-  const rgb = [0, 1, 2].map((c) => {
-    const channel = new Float32Array(COUNT);
-    for (let i = 0; i < COUNT; i++) channel[i] = small[i * 4 + c] / 255;
-    return channel;
-  });
-  const times = (a: Float32Array, b: Float32Array) => a.map((v, i) => v * b[i]);
+  const rgb = splitChannels(small);
 
   // Three pixels of the picture, measured on the mask.
   const edge = clamp(Math.round((3 * SIZE) / Math.max(width, height)), 4, 12);
   const wide = blur(mask, edge * 2);
 
-  // Guided filter: solve a 3 × 3 system at each point.
-  const radius = 4;
-  const meanI = rgb.map((c) => blur(c, radius));
-  const meanM = blur(mask, radius);
-  const covariance = rgb.map((c) => blur(times(c, mask), radius));
-  const [rr, rg, rb, gg, gb, bb] = [[0, 0], [0, 1], [0, 2], [1, 1], [1, 2], [2, 2]].map(([a, b]) =>
-    blur(times(rgb[a], rgb[b]), radius),
-  );
-  const slope = rgb.map(() => new Float32Array(COUNT));
-  const offset = new Float32Array(COUNT);
-  for (let i = 0; i < COUNT; i++) {
-    const [r, g, b] = [meanI[0][i], meanI[1][i], meanI[2][i]];
-    const m = meanM[i];
-    const a11 = rr[i] - r * r + EPSILON;
-    const a12 = rg[i] - r * g;
-    const a13 = rb[i] - r * b;
-    const a22 = gg[i] - g * g + EPSILON;
-    const a23 = gb[i] - g * b;
-    const a33 = bb[i] - b * b + EPSILON;
-    const [v1, v2, v3] = [covariance[0][i] - r * m, covariance[1][i] - g * m, covariance[2][i] - b * m];
-    const c11 = a22 * a33 - a23 * a23;
-    const c12 = a13 * a23 - a12 * a33;
-    const c13 = a12 * a23 - a13 * a22;
-    const determinant = a11 * c11 + a12 * c12 + a13 * c13;
-    const s1 = (c11 * v1 + c12 * v2 + c13 * v3) / determinant;
-    const s2 = (c12 * v1 + (a11 * a33 - a13 * a13) * v2 + (a12 * a13 - a11 * a23) * v3) / determinant;
-    const s3 = (c13 * v1 + (a12 * a13 - a11 * a23) * v2 + (a11 * a22 - a12 * a12) * v3) / determinant;
-    slope[0][i] = s1;
-    slope[1][i] = s2;
-    slope[2][i] = s3;
-    offset[i] = m - s1 * r - s2 * g - s3 * b;
-  }
+  const { slopes, offsets } = guidedFilter(createGuide(rgb, 4), mask, EPSILON);
 
   // Sample colours a little way from the edge, where they are not mixed.
   const near = blur(mask, edge);
   const subject = spread(rgb, near.map((v, i) => (v > 0.97 && mask[i] > 0.9 ? 1 : 0)));
   const backdrop = spread(rgb, near.map((v, i) => (v < 0.03 && mask[i] < 0.1 ? 1 : 0)));
 
-  const slopes = slope.map((s) => blur(s, radius));
-  const offsets = blur(offset, radius);
   const fields = new Float32Array(COUNT * FIELDS);
   /** 0 is background, 1 is subject and 2 needs working out. */
   const zone = new Uint8Array(COUNT);
@@ -186,16 +223,16 @@ export function createRefiner(mask: Float32Array, small: Uint8ClampedArray, widt
 
   const v = new Float32Array(FIELDS);
 
-  /** Cuts out some full-size rows in place, starting at `top`. */
-  return (rows: ImageData, top: number) => {
+  /** Cuts out some full-size rows in place, starting at `top` and `left`. */
+  return (rows: ImageData, top: number, left = 0) => {
     const { data } = rows;
     for (let y = 0; y < rows.height; y++) {
       const gy = clamp(((top + y + 0.5) * SIZE) / height - 0.5, 0, SIZE - 1);
       const y0 = Math.floor(gy);
       const y1 = Math.min(SIZE - 1, y0 + 1);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const gx = clamp(((x + 0.5) * SIZE) / width - 0.5, 0, SIZE - 1);
+      for (let x = 0; x < rows.width; x++) {
+        const i = (y * rows.width + x) * 4;
+        const gx = clamp(((left + x + 0.5) * SIZE) / width - 0.5, 0, SIZE - 1);
         const x0 = Math.floor(gx);
         const x1 = Math.min(SIZE - 1, x0 + 1);
         const a = y0 * SIZE + x0;

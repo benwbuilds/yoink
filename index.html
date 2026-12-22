@@ -29,6 +29,7 @@
         <div class="frame">
           <div id="stage" class="stage">
             <div id="after" class="after" hidden><canvas id="cutout" role="img" aria-label="Image with its background removed"></canvas></div>
+            <canvas id="highlight" class="highlight" aria-hidden="true" hidden></canvas>
             <img id="before" class="before" alt="Your original image" />
             <div id="ring" class="ring" aria-hidden="true" hidden></div>
             <div id="handle" class="handle" aria-hidden="true" hidden></div>
@@ -52,13 +53,14 @@
           <div class="row touchup">
             <button id="edit" type="button" aria-pressed="false">Touch up</button>
             <div id="tools" class="tools" hidden>
-              <label><input type="radio" name="brush" value="restore" checked /> Restore</label>
-              <label><input type="radio" name="brush" value="erase" /> Erase</label>
-              <label>Size <input id="size" type="range" min="6" max="120" value="36" /></label>
+              <label><input type="radio" name="brush" value="erase" checked /> Remove</label>
+              <label><input type="radio" name="brush" value="restore" /> Bring back</label>
+              <label><input id="smart" type="checkbox" checked /> Find the edges for me</label>
+              <label>Size <input id="size" type="range" min="6" max="140" value="48" /></label>
               <button id="undo" type="button" disabled>Undo</button>
             </div>
           </div>
-          <p id="hint" class="small" hidden>Paint over the faded parts to bring them back, or switch to Erase to remove leftovers.</p>
+          <p id="hint" class="small" role="status" hidden></p>
           <fieldset>
             <legend>Background</legend>
             <label><input type="radio" name="bg" value="none" checked /> Transparent</label>

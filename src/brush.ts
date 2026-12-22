@@ -1,49 +1,75 @@
+import { SIZE } from './refine';
+import type { Area, Patch, Start } from './touchup.worker';
+
 export type Mode = 'restore' | 'erase';
 interface Stroke {
   mode: Mode;
   size: number;
   points: [number, number][];
 }
+interface Change extends Area {
+  pixels: ImageBitmap;
+}
 
-/** Touches up a cutout by painting the original back in or rubbing parts out. */
+const context = (canvas: HTMLCanvasElement | OffscreenCanvas) =>
+  canvas.getContext('2d') as CanvasRenderingContext2D;
+
+/**
+ * Touches up a cutout. In smart mode a stroke is a rough highlight, and the
+ * change follows the boundary found there. Otherwise it changes exactly what
+ * was painted.
+ */
 export class Brush {
-  mode: Mode = 'restore';
+  mode: Mode = 'erase';
+  smart = true;
   /** Diameter in pixels on screen. */
-  size = 36;
-  private strokes: Stroke[] = [];
+  size = 48;
+  private history: (Stroke | Change)[] = [];
   private base?: ImageBitmap;
-  private original?: CanvasPattern;
+  private original?: ImageBitmap;
+  private pattern?: CanvasPattern;
   private active?: Stroke;
+  private busy = false;
+  private worker?: Worker;
   private ctx: CanvasRenderingContext2D;
+  private overlay: CanvasRenderingContext2D;
 
   constructor(
     private canvas: HTMLCanvasElement,
-    private onChange: () => void,
+    private highlight: HTMLCanvasElement,
+    private on: { change(): void; thinking(busy: boolean): void; error(error: unknown): void },
   ) {
-    this.ctx = canvas.getContext('2d')!;
+    this.ctx = context(canvas);
+    highlight.width = highlight.height = SIZE;
+    this.overlay = context(highlight);
     canvas.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !this.original) return;
+      if (event.button !== 0 || !this.pattern || this.busy || this.active) return;
       event.preventDefault();
       canvas.setPointerCapture(event.pointerId);
       this.active = { mode: this.mode, size: this.size * this.scale(), points: [this.point(event)] };
-      this.strokes.push(this.active);
-      this.paint(this.active, 0);
-      this.onChange();
+      this.draw(this.active, 0);
     });
     canvas.addEventListener('pointermove', (event) => {
       if (!this.active) return;
       const from = this.active.points.length - 1;
       const events = event.getCoalescedEvents?.() ?? [];
       for (const e of events.length ? events : [event]) this.active.points.push(this.point(e));
-      this.paint(this.active, from);
+      this.draw(this.active, from);
     });
-    const end = () => (this.active = undefined);
+    const end = () => {
+      const stroke = this.active;
+      this.active = undefined;
+      if (!stroke) return;
+      if (this.smart) return void this.think(stroke.mode);
+      this.history.push(stroke);
+      this.on.change();
+    };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
   }
 
   get edited() {
-    return this.strokes.length > 0;
+    return this.history.length > 0;
   }
 
   async load(original: Blob, cutout: Blob) {
@@ -51,33 +77,117 @@ export class Brush {
     const [full, base] = await Promise.all([createImageBitmap(original), createImageBitmap(cutout)]);
     this.canvas.width = base.width;
     this.canvas.height = base.height;
-    this.original = this.ctx.createPattern(full, 'no-repeat')!;
-    full.close();
+    this.original = full;
+    this.pattern = this.ctx.createPattern(full, 'no-repeat')!;
     this.base = base;
     this.ctx.drawImage(base, 0, 0);
+    // Strokes use full-size coordinates, whatever the overlay's own shape.
+    this.overlay.setTransform(SIZE / base.width, 0, 0, SIZE / base.height, 0, 0);
   }
 
   clear() {
+    this.worker?.terminate();
+    this.worker = undefined;
+    if (this.busy) this.setBusy(false);
     this.base?.close();
-    this.base = this.original = this.active = undefined;
-    this.strokes = [];
+    this.original?.close();
+    this.base = this.original = this.pattern = this.active = undefined;
+    for (const item of this.history) if ('pixels' in item) item.pixels.close();
+    this.history = [];
     this.canvas.width = this.canvas.height = 1;
+    this.wipe();
   }
 
   undo() {
-    if (!this.base) return;
-    this.strokes.pop();
+    if (!this.base || this.busy) return;
+    const last = this.history.pop();
+    if (last && 'pixels' in last) last.pixels.close();
     this.ctx.globalCompositeOperation = 'source-over';
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.ctx.drawImage(this.base, 0, 0);
-    for (const stroke of this.strokes) this.paint(stroke, 0);
-    this.onChange();
+    for (const item of this.history) 'pixels' in item ? this.apply(item) : this.paint(this.ctx, item, 0);
+    this.on.change();
   }
 
   toBlob(): Promise<Blob> {
     return new Promise((resolve, reject) =>
       this.canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Encoding failed'))), 'image/png'),
     );
+  }
+
+  private setBusy(busy: boolean) {
+    this.busy = busy;
+    this.on.thinking(busy);
+  }
+
+  private wipe() {
+    this.overlay.save();
+    this.overlay.resetTransform();
+    this.overlay.clearRect(0, 0, SIZE, SIZE);
+    this.overlay.restore();
+  }
+
+  /** Copies a picture at the size the edge finder works at. */
+  private shrink(source: CanvasImageSource, fill?: string): ImageData {
+    const ctx = context(new OffscreenCanvas(SIZE, SIZE));
+    ctx.imageSmoothingQuality = 'high';
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, SIZE, SIZE);
+    }
+    ctx.drawImage(source, 0, 0, SIZE, SIZE);
+    return ctx.getImageData(0, 0, SIZE, SIZE);
+  }
+
+  private async think(action: Mode) {
+    const { original } = this;
+    if (!original) return;
+    this.setBusy(true);
+    const worker = (this.worker ??= new Worker(new URL('./touchup.worker.ts', import.meta.url), { type: 'module' }));
+    const ask = <T>(message: Start | Patch) =>
+      new Promise<T>((resolve, reject) => {
+        worker.onmessage = ({ data }) => resolve(data);
+        worker.onerror = (event) => reject(new Error(event.message || 'Touch-up failed'));
+        worker.postMessage(message);
+      });
+    try {
+      const area = await ask<Area | undefined>({
+        type: 'start',
+        action,
+        picture: this.shrink(original, '#fff'),
+        cutout: this.shrink(this.canvas),
+        highlight: this.shrink(this.highlight),
+        width: this.canvas.width,
+        height: this.canvas.height,
+      });
+      if (area) {
+        const { x, y, width, height } = area;
+        const source = context(new OffscreenCanvas(width, height));
+        source.drawImage(original, -x, -y);
+        const pixels = await ask<ImageData>({
+          type: 'patch',
+          original: source.getImageData(0, 0, width, height),
+          current: this.ctx.getImageData(x, y, width, height),
+        });
+        const change = { ...area, pixels: await createImageBitmap(pixels) };
+        this.apply(change);
+        this.history.push(change);
+        this.on.change();
+      }
+    } catch (error) {
+      worker.terminate();
+      this.worker = undefined;
+      this.on.error(error);
+    } finally {
+      this.wipe();
+      this.setBusy(false);
+    }
+  }
+
+  private apply({ x, y, width, height, pixels }: Change) {
+    this.ctx.globalCompositeOperation = 'source-over';
+    this.ctx.clearRect(x, y, width, height);
+    this.ctx.drawImage(pixels, x, y);
   }
 
   private scale() {
@@ -89,10 +199,14 @@ export class Brush {
     return [(event.clientX - box.left) * this.scale(), (event.clientY - box.top) * this.scale()];
   }
 
-  private paint({ mode, size, points }: Stroke, from: number) {
-    const { ctx } = this;
-    ctx.globalCompositeOperation = mode === 'erase' ? 'destination-out' : 'source-over';
-    ctx.strokeStyle = mode === 'erase' ? '#000' : this.original!;
+  private draw(stroke: Stroke, from: number) {
+    this.paint(this.smart ? this.overlay : this.ctx, stroke, from);
+  }
+
+  private paint(ctx: CanvasRenderingContext2D, { mode, size, points }: Stroke, from: number) {
+    const marking = ctx === this.overlay;
+    ctx.globalCompositeOperation = !marking && mode === 'erase' ? 'destination-out' : 'source-over';
+    ctx.strokeStyle = mode === 'erase' ? '#ff3b6b' : marking ? '#1fd25f' : this.pattern!;
     ctx.lineWidth = size;
     ctx.lineCap = ctx.lineJoin = 'round';
     ctx.beginPath();

@@ -19,7 +19,17 @@ const canvas = $<HTMLCanvasElement>('cutout');
 const ring = $('ring');
 const size = $<HTMLInputElement>('size');
 const undo = $<HTMLButtonElement>('undo');
-const brush = new Brush(canvas, () => (undo.disabled = !brush.edited));
+const smart = $<HTMLInputElement>('smart');
+const brush = new Brush(canvas, $<HTMLCanvasElement>('highlight'), {
+  change: () => (undo.disabled = !brush.edited),
+  thinking(busy) {
+    stage.classList.toggle('thinking', busy);
+    undo.disabled = busy || !brush.edited;
+    download.disabled = busy;
+    showHint(busy);
+  },
+  error: showError,
+});
 const download = $<HTMLButtonElement>('download');
 
 type State = 'empty' | 'ready' | 'working' | 'done';
@@ -40,11 +50,22 @@ function show(next: State) {
   setEditing(false);
 }
 
+function showHint(busy = false) {
+  const erase = brush.mode === 'erase';
+  $('hint').textContent = busy
+    ? 'Finding the edges…'
+    : brush.smart
+      ? `Roughly highlight what to ${erase ? 'remove' : 'bring back'}. Yoink finds where it ends.`
+      : `Paint exactly what to ${erase ? 'remove' : 'bring back'}.`;
+}
+
 function setEditing(on: boolean) {
   stage.classList.toggle('editing', on);
   $('edit').setAttribute('aria-pressed', String(on));
   $('edit').textContent = on ? 'Finish touching up' : 'Touch up';
   $('tools').hidden = $('hint').hidden = !on;
+  $('highlight').hidden = !on;
+  showHint();
   ring.hidden = true;
   for (const id of ['handle', 'slider', 'labels']) $(id).hidden = on || state !== 'done';
 }
@@ -165,9 +186,16 @@ slider.oninput = () => setSplit(Number(slider.value));
 color.oninput = updateBackground;
 $('edit').onclick = () => setEditing(!stage.classList.contains('editing'));
 undo.onclick = () => brush.undo();
+smart.onchange = () => {
+  brush.smart = smart.checked;
+  showHint();
+};
 size.oninput = () => (brush.size = Number(size.value));
 document.querySelectorAll<HTMLInputElement>('input[name="brush"]').forEach((radio) => {
-  radio.onchange = () => (brush.mode = radio.value as Mode);
+  radio.onchange = () => {
+    brush.mode = radio.value as Mode;
+    showHint();
+  };
 });
 
 // A ring shows the brush's size and position.

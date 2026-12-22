@@ -100,6 +100,21 @@ body.dragging .drop, body.dragging .frame { outline: 4px dashed var(--ink); outl
 .editing .after { z-index: 1; background: none !important; }
 .editing .before { clip-path: none; opacity: 0.3; }
 .editing canvas { touch-action: none; cursor: crosshair; }
+.highlight { position: absolute; z-index: 1; inset: 0; opacity: 0.5; pointer-events: none; }
+/* A band of light sweeps across the highlight while the edges are found. */
+.thinking .highlight {
+  mask: linear-gradient(110deg, #0006 35%, #000 50%, #0006 65%) 0 0 / 300% 100%;
+  opacity: 0.85;
+  animation: sweep 1s linear infinite;
+}
+.editing.thinking canvas { cursor: progress; }
+@keyframes sweep {
+  from { mask-position: 100% 0; }
+  to { mask-position: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking .highlight { animation: none; mask: none; }
+}
 .ring {
   position: absolute;
   z-index: 2;
@@ -177,7 +192,7 @@ legend { padding: 0; font-weight: 600; }
 [aria-pressed="true"] { background: var(--ink); color: var(--page); }
 #hint { margin: 10px 0 0; color: var(--muted); }
 fieldset label, .tools label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
-input[type="radio"] { width: 20px; height: 20px; margin: 0; accent-color: #0a8a39; }
+input[type="radio"], input[type="checkbox"] { width: 20px; height: 20px; margin: 0; accent-color: #0a8a39; }
 input[type="color"] { width: 56px; height: 44px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: none; }
 #meta { color: var(--muted); }
 

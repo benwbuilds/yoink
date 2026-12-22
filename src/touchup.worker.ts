@@ -1,0 +1,87 @@
+import { blur, COUNT, createRefiner, SIZE } from './refine.ts';
+import { selectArea } from './select.ts';
+
+export interface Start {
+  type: 'start';
+  action: 'restore' | 'erase';
+  /** The original picture, the current cutout and the highlight, all 1024 × 1024. */
+  picture: ImageData;
+  cutout: ImageData;
+  highlight: ImageData;
+  width: number;
+  height: number;
+}
+export interface Patch {
+  type: 'patch';
+  original: ImageData;
+  current: ImageData;
+}
+export interface Area {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+let finish: ((patch: Patch) => ImageData) | undefined;
+
+function start({ action, picture, cutout, highlight, width, height }: Start): Area | undefined {
+  const mask = new Float32Array(COUNT);
+  const marked = new Uint8Array(COUNT);
+  const candidate = new Uint8Array(COUNT);
+  for (let i = 0; i < COUNT; i++) {
+    mask[i] = cutout.data[i * 4 + 3] / 255;
+    marked[i] = highlight.data[i * 4 + 3] > 127 ? 1 : 0;
+    // Only what is there can be erased, and only what is missing can be restored.
+    candidate[i] = (action === 'erase' ? mask[i] > 0.05 : mask[i] < 0.95) ? 1 : 0;
+  }
+  const area = selectArea(picture.data, marked, candidate);
+  for (let i = 0; i < COUNT; i++) if (area[i]) mask[i] = action === 'erase' ? 0 : 1;
+
+  // Redraw the area plus a margin, so its new edge is sharpened too.
+  const changed = blur(Float32Array.from(area), 8);
+  let [left, top, right, bottom] = [SIZE, SIZE, -1, -1];
+  for (let i = 0; i < COUNT; i++) {
+    if (changed[i] < 0.004) continue;
+    const x = i % SIZE;
+    const y = (i - x) / SIZE;
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+  if (right < 0) return undefined;
+
+  const x = Math.floor((left * width) / SIZE);
+  const y = Math.floor((top * height) / SIZE);
+  const box = {
+    x,
+    y,
+    width: Math.min(width, Math.ceil(((right + 1) * width) / SIZE)) - x,
+    height: Math.min(height, Math.ceil(((bottom + 1) * height) / SIZE)) - y,
+  };
+  const refine = createRefiner(mask, picture.data, width, height);
+  finish = ({ original, current }) => {
+    refine(original, y, x);
+    for (let row = 0; row < box.height; row++) {
+      const line = Math.min(SIZE - 1, Math.floor(((y + row + 0.5) * SIZE) / height)) * SIZE;
+      for (let column = 0; column < box.width; column++) {
+        const point = line + Math.min(SIZE - 1, Math.floor(((x + column + 0.5) * SIZE) / width));
+        if (changed[point] < 0.004) continue;
+        const i = (row * box.width + column) * 4;
+        for (let c = 0; c < 4; c++) current.data[i + c] = original.data[i + c];
+      }
+    }
+    return current;
+  };
+  return box;
+}
+
+self.onmessage = ({ data }: MessageEvent<Start | Patch>) => {
+  if (data.type === 'start') {
+    self.postMessage(start(data));
+  } else {
+    self.postMessage(finish!(data));
+    finish = undefined;
+  }
+};
