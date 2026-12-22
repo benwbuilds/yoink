@@ -1,5 +1,5 @@
 import { removeBackground } from '@imgly/background-removal';
-import { createRefiner, merge, SIZE } from './refine';
+import { createRefiner, fillHoles, merge, SIZE } from './refine';
 
 export type Device = 'gpu' | 'cpu';
 export interface Request {
@@ -53,6 +53,7 @@ async function cutOut(file: Blob, device: Device) {
 
   // The model can miss a part one way round and find it the other.
   const mask = merge(await runModel(pixels, device), await runModel(mirror, device));
+  fillHoles(mask);
   const empty = !mask.some((value) => value > 0.5);
   post({ type: 'progress', key: 'refine', current: 0, total: 1 });
 
