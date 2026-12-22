@@ -1,5 +1,6 @@
 import { SIZE } from './refine';
-import type { Area, Patch, Start } from './touchup.worker';
+import { FriendlyError } from './image';
+import type { Area, Patch, Prepare, Start } from './touchup.worker';
 
 export type Mode = 'restore' | 'erase';
 interface Stroke {
@@ -31,13 +32,14 @@ export class Brush {
   private active?: Stroke;
   private busy = false;
   private worker?: Worker;
+  private ready?: Promise<unknown>;
   private ctx: CanvasRenderingContext2D;
   private overlay: CanvasRenderingContext2D;
 
   constructor(
     private canvas: HTMLCanvasElement,
     private highlight: HTMLCanvasElement,
-    private on: { change(): void; thinking(busy: boolean): void; error(error: unknown): void },
+    private on: { change(): void; thinking(busy: boolean): void; nothing(): void; error(error: unknown): void },
   ) {
     this.ctx = context(canvas);
     highlight.width = highlight.height = SIZE;
@@ -85,9 +87,34 @@ export class Brush {
     this.overlay.setTransform(SIZE / base.width, 0, 0, SIZE / base.height, 0, 0);
   }
 
-  clear() {
+  /** Studies the picture ahead of the first highlight, so that is quicker. */
+  prepare() {
+    const { original } = this;
+    if (!original || this.ready) return;
+    const scale = SIZE / Math.max(original.width, original.height);
+    const width = Math.max(1, Math.round(original.width * scale));
+    const height = Math.max(1, Math.round(original.height * scale));
+    this.ready = this.ask({ type: 'prepare', fitted: this.shrink(original, '#fff', width, height), width, height });
+    // A failure is reported when a highlight needs the result.
+    this.ready.catch(() => {});
+  }
+
+  private ask<T>(message: Prepare | Start | Patch): Promise<T> {
+    const worker = (this.worker ??= new Worker(new URL('./touchup.worker.ts', import.meta.url), { type: 'module' }));
+    return new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.result));
+      worker.onerror = (event) => reject(new Error(event.message || 'Touch-up failed'));
+      worker.postMessage(message);
+    });
+  }
+
+  private stopWorker() {
     this.worker?.terminate();
-    this.worker = undefined;
+    this.worker = this.ready = undefined;
+  }
+
+  clear() {
+    this.stopWorker();
     if (this.busy) this.setBusy(false);
     this.base?.close();
     this.original?.close();
@@ -128,14 +155,14 @@ export class Brush {
   }
 
   /** Copies a picture at the size the edge finder works at. */
-  private shrink(source: CanvasImageSource, fill?: string): ImageData {
+  private shrink(source: CanvasImageSource, fill?: string, width = SIZE, height = SIZE): ImageData {
     const ctx = context(new OffscreenCanvas(SIZE, SIZE));
     ctx.imageSmoothingQuality = 'high';
     if (fill) {
       ctx.fillStyle = fill;
       ctx.fillRect(0, 0, SIZE, SIZE);
     }
-    ctx.drawImage(source, 0, 0, SIZE, SIZE);
+    ctx.drawImage(source, 0, 0, width, height);
     return ctx.getImageData(0, 0, SIZE, SIZE);
   }
 
@@ -143,15 +170,10 @@ export class Brush {
     const { original } = this;
     if (!original) return;
     this.setBusy(true);
-    const worker = (this.worker ??= new Worker(new URL('./touchup.worker.ts', import.meta.url), { type: 'module' }));
-    const ask = <T>(message: Start | Patch) =>
-      new Promise<T>((resolve, reject) => {
-        worker.onmessage = ({ data }) => resolve(data);
-        worker.onerror = (event) => reject(new Error(event.message || 'Touch-up failed'));
-        worker.postMessage(message);
-      });
     try {
-      const area = await ask<Area | undefined>({
+      this.prepare();
+      await this.ready;
+      const area = await this.ask<Area | undefined>({
         type: 'start',
         action,
         picture: this.shrink(original, '#fff'),
@@ -164,7 +186,7 @@ export class Brush {
         const { x, y, width, height } = area;
         const source = context(new OffscreenCanvas(width, height));
         source.drawImage(original, -x, -y);
-        const pixels = await ask<ImageData>({
+        const pixels = await this.ask<ImageData>({
           type: 'patch',
           original: source.getImageData(0, 0, width, height),
           current: this.ctx.getImageData(x, y, width, height),
@@ -174,13 +196,18 @@ export class Brush {
         this.history.push(change);
         this.on.change();
       }
-    } catch (error) {
-      worker.terminate();
-      this.worker = undefined;
-      this.on.error(error);
-    } finally {
+      if (this.original !== original) return;
       this.wipe();
       this.setBusy(false);
+      if (!area) this.on.nothing();
+    } catch (error) {
+      // Starting over in the meantime also ends up here.
+      if (this.original !== original) return;
+      console.error(error);
+      this.stopWorker();
+      this.wipe();
+      this.setBusy(false);
+      this.on.error(new FriendlyError('The edge finder didn\'t load. Try again, or untick "Find the edges for me" to paint by hand.'));
     }
   }
 

@@ -28,6 +28,9 @@ const brush = new Brush(canvas, $<HTMLCanvasElement>('highlight'), {
     download.disabled = busy;
     showHint(busy);
   },
+  nothing: () =>
+    ($('hint').textContent =
+      "Nothing changed, because that only touched the edge of something bigger. Cover more of what you mean, or untick “Find the edges for me” to paint exactly."),
   error: showError,
 });
 const download = $<HTMLButtonElement>('download');
@@ -66,6 +69,7 @@ function setEditing(on: boolean) {
   $('tools').hidden = $('hint').hidden = !on;
   $('highlight').hidden = !on;
   showHint();
+  if (on && brush.smart) brush.prepare();
   ring.hidden = true;
   for (const id of ['handle', 'slider', 'labels']) $(id).hidden = on || state !== 'done';
 }
@@ -188,6 +192,7 @@ $('edit').onclick = () => setEditing(!stage.classList.contains('editing'));
 undo.onclick = () => brush.undo();
 smart.onchange = () => {
   brush.smart = smart.checked;
+  if (brush.smart) brush.prepare();
   showHint();
 };
 size.oninput = () => (brush.size = Number(size.value));

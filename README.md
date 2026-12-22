@@ -46,4 +46,5 @@ with no body.
 
 [AGPL-3.0](LICENSE). Background removal is by
 [@imgly/background-removal](https://github.com/imgly/background-removal-js),
-also AGPL.
+also AGPL. Touch-up uses
+[SlimSAM](https://github.com/czg1225/SlimSAM), Apache 2.0, served from this site.

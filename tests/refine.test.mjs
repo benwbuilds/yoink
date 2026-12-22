@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createRefiner, fillHoles, SIZE } from '../src/refine.ts';
-import { selectArea } from '../src/select.ts';
 
 test('removes the background colour from a soft edge', () => {
   // Grey on the left and white on the right, mixed over 6 pixels.
@@ -37,23 +36,4 @@ test('fills uncertain holes but keeps real gaps', () => {
   assert.equal(mask[220 * SIZE + 220], 1);
   assert.ok(mask[620 * SIZE + 620] < 0.1);
   assert.equal(mask[0], 0);
-});
-
-test('a sloppy highlight selects the leftover, not the subject it overlaps', () => {
-  // An orange phone above grass. The highlight covers half the grass and some phone.
-  const data = new Uint8ClampedArray(SIZE * SIZE * 4).fill(255);
-  const highlight = new Uint8Array(SIZE * SIZE);
-  const grass = (x, y) => y > 700 + x / 10;
-  for (let i = 0; i < highlight.length; i++) {
-    const x = i % SIZE;
-    const y = Math.floor(i / SIZE);
-    const noise = ((x * 7 + y * 13) % 17) - 8;
-    const colour = grass(x, y) ? ((x >> 5) % 2 ? [40, 140, 50] : [90, 180, 80]) : [240, 160, 120];
-    colour.forEach((v, c) => (data[i * 4 + c] = v + noise));
-    highlight[i] = x > 200 && x < 700 && y > 690 && y < 900 ? 1 : 0;
-  }
-  const area = selectArea(data, highlight, new Uint8Array(SIZE * SIZE).fill(1));
-  let wrong = 0;
-  for (let i = 0; i < area.length; i++) if (area[i] !== Number(grass(i % SIZE, Math.floor(i / SIZE)))) wrong++;
-  assert.ok(wrong / area.length < 0.01, `${((100 * wrong) / area.length).toFixed(1)}% wrong`);
 });

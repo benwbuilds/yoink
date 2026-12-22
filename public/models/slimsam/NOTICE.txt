@@ -1,0 +1,7 @@
+SlimSAM (slimsam-77-uniform), quantized ONNX version, unmodified.
+Licensed under the Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+Original:   https://github.com/czg1225/SlimSAM
+ONNX files: https://huggingface.co/Xenova/slimsam-77-uniform
+            revision 5850ab45f587c112167512ffef949107115e26a0
+Based on Segment Anything by Meta AI, Apache License 2.0.

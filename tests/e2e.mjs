@@ -39,7 +39,10 @@ const requests = [];
 const problems = [];
 context.on('request', (r) => requests.push(r));
 page.on('pageerror', (e) => problems.push(String(e)));
-page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(m.text()); });
+page.on('console', (m) => {
+  // The browser's tip about reading canvases often is advice, not a fault.
+  if (['error', 'warning'].includes(m.type()) && !m.text().includes('willReadFrequently')) problems.push(m.text());
+});
 
 const pass = (text) => console.log(`ok  ${text}`);
 const errorText = () => page.locator('#error').innerText();
@@ -257,15 +260,39 @@ try {
     await page.mouse.down();
     await page.mouse.move(area.x + area.width * 0.6, area.y + area.height * 0.9, { steps: 6 });
     await page.mouse.up();
+    const swiped = Date.now();
     await page.waitForSelector('#stage.thinking');
     await page.waitForTimeout(150);
     await page.screenshot({ path: `${out}/5-thinking.png` });
     await page.waitForSelector('#stage:not(.thinking)');
+    console.log(`    first highlight took ${Date.now() - swiped} ms, including loading the model`);
     await page.screenshot({ path: `${out}/6-smart.png` });
     const clean = await save('smart.png');
     const disc = Math.PI * 300 ** 2 / (1200 * 900);
     assert.ok(dirty.solid > disc + 0.05, `the leftover was missing: ${dirty.solid}`);
     assert.ok(Math.abs(clean.solid - disc) < 0.006, `${clean.solid} is solid, but the disc is ${disc}`);
+    // Bringing it back needs only a rough highlight too
+    await page.check('input[value="restore"]');
+    await page.mouse.move(area.x + area.width * 0.36, area.y + area.height * 0.93);
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width * 0.64, area.y + area.height * 0.93, { steps: 6 });
+    await page.mouse.up();
+    const second = Date.now();
+    await page.waitForSelector('#stage:not(.thinking)');
+    console.log(`    second highlight took ${Date.now() - second} ms`);
+    const back = await save('smart-restored.png');
+    assert.ok(Math.abs(back.solid - dirty.solid) < 0.01, `${back.solid} is solid, but it was ${dirty.solid}`);
+    // Only brushing the disc must not change it
+    await page.check('input[value="erase"]');
+    await page.mouse.move(area.x + area.width * 0.42, area.y + area.height * 0.3);
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width * 0.46, area.y + area.height * 0.27, { steps: 3 });
+    await page.mouse.up();
+    await page.waitForSelector('#stage:not(.thinking)');
+    assert.match(await page.locator('#hint').innerText(), /Nothing changed/);
+    const same = await save('smart-brushed.png');
+    assert.ok(Math.abs(same.solid - back.solid) < 0.0005);
+    await page.click('#undo');
     await page.click('#undo');
     const again = await save('smart-undone.png');
     assert.ok(Math.abs(again.solid - dirty.solid) < 0.001);
