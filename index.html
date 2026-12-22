@@ -28,8 +28,9 @@
       <section id="work" hidden>
         <div class="frame">
           <div id="stage" class="stage">
-            <div id="after" class="after" hidden><img id="cutout" alt="Image with its background removed" /></div>
+            <div id="after" class="after" hidden><canvas id="cutout" role="img" aria-label="Image with its background removed"></canvas></div>
             <img id="before" class="before" alt="Your original image" />
+            <div id="ring" class="ring" aria-hidden="true" hidden></div>
             <div id="handle" class="handle" aria-hidden="true" hidden></div>
             <input id="slider" type="range" min="0" max="100" value="50" step="0.5" aria-label="Compare before and after" hidden />
           </div>
@@ -48,6 +49,16 @@
         </div>
 
         <div id="result" hidden>
+          <div class="row touchup">
+            <button id="edit" type="button" aria-pressed="false">Touch up</button>
+            <div id="tools" class="tools" hidden>
+              <label><input type="radio" name="brush" value="restore" checked /> Restore</label>
+              <label><input type="radio" name="brush" value="erase" /> Erase</label>
+              <label>Size <input id="size" type="range" min="6" max="120" value="36" /></label>
+              <button id="undo" type="button" disabled>Undo</button>
+            </div>
+          </div>
+          <p id="hint" class="small" hidden>Paint over the faded parts to bring them back, or switch to Erase to remove leftovers.</p>
           <fieldset>
             <legend>Background</legend>
             <label><input type="radio" name="bg" value="none" checked /> Transparent</label>

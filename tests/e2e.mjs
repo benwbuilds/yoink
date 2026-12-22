@@ -80,6 +80,7 @@ async function save(name) {
       middle: at(bitmap.width >> 1, bitmap.height >> 1),
       clear: clear / total,
       solid: solid / total,
+      partial: total - clear - solid,
     };
   }, png.toString('base64'));
   return { file: download.suggestedFilename(), width: png.readUInt32BE(16), height: png.readUInt32BE(20), colourType: png[25], ...info };
@@ -160,6 +161,10 @@ try {
   if (!args.image) {
     assert.equal(png.corner[3], 0);
     assert.equal(png.middle[3], 255);
+    const softness = png.partial / (2 * Math.PI * (height / 3));
+    const area = png.solid * width * height / (Math.PI * (height / 3) ** 2);
+    console.log(`    edge softness ${softness.toFixed(2)} px, solid area ${(area * 100).toFixed(1)}% of the true shape`);
+    assert.ok(softness < 2.5 && Math.abs(area - 1) < 0.02);
   }
   pass(`PNG is ${png.width} x ${png.height} RGBA, ${Math.round(png.clear * 100)}% fully transparent`);
 
@@ -168,6 +173,29 @@ try {
   assert.equal(await page.evaluate(() => document.getElementById('stage').style.getPropertyValue('--split')), '25%');
   await page.screenshot({ path: `${out}/2-result.png`, fullPage: true });
   pass('before/after slider');
+
+  // Touch-up brush
+  await page.click('#edit');
+  const box = await page.locator('#cutout').boundingBox();
+  const dab = async (x, y) => {
+    await page.mouse.move(box.x + x, box.y + y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + x + 12, box.y + y);
+    await page.mouse.up();
+  };
+  await dab(4, 4);
+  await page.check('input[value="erase"]');
+  await dab(box.width / 2, box.height / 2);
+  await page.screenshot({ path: `${out}/4-touchup.png`, fullPage: true });
+  const touched = await save('touched.png');
+  assert.deepEqual([touched.width, touched.height, touched.corner[3], touched.middle[3]], [...size, 255, 0]);
+  if (!args.image) assert.deepEqual(touched.corner, [16, 48, 192, 255]);
+  await page.click('#undo');
+  await page.click('#undo');
+  const undone = await save('undone.png');
+  assert.deepEqual([undone.corner[3], undone.middle[3]], [png.corner[3], png.middle[3]]);
+  await page.click('#edit');
+  pass('touch-up brush restores, erases and undoes');
 
   // Backgrounds
   await page.check('input[value="color"]');

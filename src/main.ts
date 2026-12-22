@@ -1,3 +1,4 @@
+import { Brush, type Mode } from './brush';
 import { compose, FriendlyError, loadImage, type LoadedImage } from './image';
 import { cancel, Cancelled, remove } from './remover';
 
@@ -14,7 +15,11 @@ const color = $<HTMLInputElement>('color');
 const bgFile = $<HTMLInputElement>('bgFile');
 const bgPick = $<HTMLButtonElement>('bgPick');
 const before = $<HTMLImageElement>('before');
-const cutoutImg = $<HTMLImageElement>('cutout');
+const canvas = $<HTMLCanvasElement>('cutout');
+const ring = $('ring');
+const size = $<HTMLInputElement>('size');
+const undo = $<HTMLButtonElement>('undo');
+const brush = new Brush(canvas, () => (undo.disabled = !brush.edited));
 const download = $<HTMLButtonElement>('download');
 
 type State = 'empty' | 'ready' | 'working' | 'done';
@@ -32,6 +37,16 @@ function show(next: State) {
   const done = next === 'done';
   for (const id of ['result', 'after', 'handle', 'slider', 'labels']) $(id).hidden = !done;
   stage.classList.toggle('compare', done);
+  setEditing(false);
+}
+
+function setEditing(on: boolean) {
+  stage.classList.toggle('editing', on);
+  $('edit').setAttribute('aria-pressed', String(on));
+  $('edit').textContent = on ? 'Finish touching up' : 'Touch up';
+  $('tools').hidden = $('hint').hidden = !on;
+  ring.hidden = true;
+  for (const id of ['handle', 'slider', 'labels']) $(id).hidden = on || state !== 'done';
 }
 
 function showError(error: unknown) {
@@ -43,8 +58,8 @@ function showError(error: unknown) {
 }
 
 function clearResult() {
-  if (cutoutImg.src) URL.revokeObjectURL(cutoutImg.src);
-  cutoutImg.removeAttribute('src');
+  brush.clear();
+  undo.disabled = true;
   cutout = undefined;
 }
 
@@ -87,7 +102,7 @@ async function yoink() {
       $<HTMLProgressElement>('bar').value = percent;
     });
     cutout = result.cutout;
-    cutoutImg.src = URL.createObjectURL(cutout);
+    await brush.load(image.file, cutout);
     $('meta').textContent =
       `${image.width} × ${image.height} pixels, processed on your ${result.device === 'gpu' ? 'graphics card' : 'processor'}`;
     setSplit(50);
@@ -122,11 +137,12 @@ async function save() {
   download.disabled = true;
   try {
     const kind = background();
-    let png = cutout;
-    if (kind === 'color') png = await compose(cutout, color.value);
+    const current = brush.edited ? await brush.toBlob() : cutout;
+    let png = current;
+    if (kind === 'color') png = await compose(current, color.value);
     if (kind === 'image') {
       if (!backdrop) throw new FriendlyError('Choose a background image first.');
-      png = await compose(cutout, backdrop.file);
+      png = await compose(current, backdrop.file);
     }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(png);
@@ -147,6 +163,23 @@ $('again').onclick = startOver;
 download.onclick = save;
 slider.oninput = () => setSplit(Number(slider.value));
 color.oninput = updateBackground;
+$('edit').onclick = () => setEditing(!stage.classList.contains('editing'));
+undo.onclick = () => brush.undo();
+size.oninput = () => (brush.size = Number(size.value));
+document.querySelectorAll<HTMLInputElement>('input[name="brush"]').forEach((radio) => {
+  radio.onchange = () => (brush.mode = radio.value as Mode);
+});
+
+// A ring shows the brush's size and position.
+canvas.addEventListener('pointermove', (event) => {
+  if (!stage.classList.contains('editing')) return;
+  const box = stage.getBoundingClientRect();
+  ring.hidden = false;
+  ring.style.left = `${event.clientX - box.left}px`;
+  ring.style.top = `${event.clientY - box.top}px`;
+  ring.style.width = ring.style.height = `${brush.size}px`;
+});
+canvas.addEventListener('pointerleave', () => (ring.hidden = true));
 bgPick.onclick = () => bgFile.click();
 
 fileInput.onchange = () => {

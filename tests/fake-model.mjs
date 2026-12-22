@@ -1,5 +1,6 @@
 // Serves a tiny stand-in for the real model so tests can run offline.
-// It marks red pixels as the subject: sigmoid(40 * red - 40 * blue).
+// It marks red areas as the subject. Averaging over 9 x 9 pixels makes its mask
+// blurry, like the real model's.
 import { readFileSync } from 'node:fs';
 
 const varint = (n) => {
@@ -16,18 +17,18 @@ const ints = (name, list) => bytes(5, bytes(1, name), ...list.map((n) => int(8, 
 const node = (input, output, op, attributes = []) =>
   bytes(1, ...input.map((i) => bytes(1, i)), bytes(2, output), bytes(3, op), bytes(4, op), ...attributes);
 // WebGPU needs these spelled out, although they are the defaults.
-const conv = [ints('dilations', [1, 1]), ints('kernel_shape', [1, 1]), ints('pads', [0, 0, 0, 0]), ints('strides', [1, 1])];
+const conv = [ints('dilations', [1, 1]), ints('kernel_shape', [9, 9]), ints('pads', [4, 4, 4, 4]), ints('strides', [1, 1])];
 const value = (field, name, dims) =>
   bytes(field, bytes(1, name), bytes(2, bytes(1, int(1, 1), bytes(2, ...dims.map((d) => bytes(1, int(1, d)))))));
 
-const weights = Buffer.from(new Float32Array([40, 0, -40]).buffer);
+const weights = Buffer.from(new Float32Array(243).map((_, i) => [12, 0, -12][Math.floor(i / 81)] / 81).buffer);
 const model = Buffer.concat([
   int(1, 8),
   bytes(7,
     node(['input', 'w'], 'x', 'Conv', conv),
     node(['x'], 'output', 'Sigmoid'),
     bytes(2, 'fake'),
-    bytes(5, ...[1, 3, 1, 1].map((d) => int(1, d)), int(2, 1), bytes(8, 'w'), bytes(9, weights)),
+    bytes(5, ...[1, 3, 9, 9].map((d) => int(1, d)), int(2, 1), bytes(8, 'w'), bytes(9, weights)),
     value(11, 'input', [1, 3, 1024, 1024]),
     value(12, 'output', [1, 1, 1024, 1024]),
   ),

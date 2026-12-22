@@ -1,4 +1,5 @@
 import { removeBackground } from '@imgly/background-removal';
+import { createRefiner, merge, SIZE } from './refine';
 
 export type Device = 'gpu' | 'cpu';
 export interface Request {
@@ -10,9 +11,6 @@ export type Response =
   | { type: 'done'; cutout: Blob; empty: boolean }
   | { type: 'error'; message: string };
 
-/** The model always works on a 1024 × 1024 image. */
-const SIZE = 1024;
-
 const post = (message: Response) => self.postMessage(message);
 
 function context(width: number, height: number) {
@@ -23,18 +21,8 @@ function context(width: number, height: number) {
   return { canvas, ctx };
 }
 
-async function cutOut(file: Blob, device: Device) {
-  const source = await createImageBitmap(file);
-  const { width, height } = source;
-
-  // Give the library a model-sized image, then apply its mask to the original.
-  // This keeps full resolution and any transparency the image already had.
-  const small = context(SIZE, SIZE);
-  small.ctx.fillStyle = '#fff';
-  small.ctx.fillRect(0, 0, SIZE, SIZE);
-  small.ctx.drawImage(source, 0, 0, SIZE, SIZE);
-  const pixels = small.ctx.getImageData(0, 0, SIZE, SIZE);
-
+/** Runs the model once and returns RGBA pixels whose alpha is the mask. */
+async function runModel(pixels: ImageData, device: Device) {
   const output = await removeBackground(
     new Blob([pixels.data], { type: `image/x-rgba8;width=${SIZE};height=${SIZE}` }),
     {
@@ -45,18 +33,40 @@ async function cutOut(file: Blob, device: Device) {
       progress: (key, current, total) => post({ type: 'progress', key, current, total }),
     },
   );
+  return new Uint8ClampedArray(await output.arrayBuffer());
+}
 
-  const mask = new ImageData(new Uint8ClampedArray(await output.arrayBuffer()), SIZE, SIZE);
-  let strongest = 0;
-  for (let i = 3; i < mask.data.length; i += 4) strongest = Math.max(strongest, mask.data[i]);
-  small.ctx.putImageData(mask, 0, 0);
+async function cutOut(file: Blob, device: Device) {
+  const source = await createImageBitmap(file);
+  const { width, height } = source;
+
+  const small = context(SIZE, SIZE);
+  small.ctx.fillStyle = '#fff';
+  small.ctx.fillRect(0, 0, SIZE, SIZE);
+  small.ctx.drawImage(source, 0, 0, SIZE, SIZE);
+  const pixels = small.ctx.getImageData(0, 0, SIZE, SIZE);
+
+  const flipped = context(SIZE, SIZE);
+  flipped.ctx.scale(-1, 1);
+  flipped.ctx.drawImage(small.canvas, -SIZE, 0);
+  const mirror = flipped.ctx.getImageData(0, 0, SIZE, SIZE);
+
+  // The model can miss a part one way round and find it the other.
+  const mask = merge(await runModel(pixels, device), await runModel(mirror, device));
+  const empty = !mask.some((value) => value > 0.5);
+  post({ type: 'progress', key: 'refine', current: 0, total: 1 });
 
   const full = context(width, height);
   full.ctx.drawImage(source, 0, 0);
   source.close();
-  full.ctx.globalCompositeOperation = 'destination-in';
-  full.ctx.drawImage(small.canvas, 0, 0, width, height);
-  return { cutout: await full.canvas.convertToBlob({ type: 'image/png' }), empty: strongest < 16 };
+  const refine = createRefiner(mask, pixels.data, width, height);
+  // Working in strips keeps memory use low for large photos.
+  for (let top = 0; top < height; top += 256) {
+    const rows = full.ctx.getImageData(0, top, width, Math.min(256, height - top));
+    refine(rows, top);
+    full.ctx.putImageData(rows, 0, top);
+  }
+  return { cutout: await full.canvas.convertToBlob({ type: 'image/png' }), empty };
 }
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {

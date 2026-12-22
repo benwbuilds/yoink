@@ -55,18 +55,18 @@ function run(file: Blob, on: Device, report: (p: Progress) => void) {
         done[data.key.includes('/models/') ? 'model' : data.key] = data.current / data.total;
         const wasm = Object.entries(done).find(([key]) => key.endsWith('.wasm'))?.[1] ?? 0;
         report({ text: 'Downloading the model (first time only)', percent: (done.model ?? 0) * 80 + wasm * 20 });
-      } else if (data.key === 'compute:inference') {
+      } else if (data.key === 'compute:inference' && timer === undefined) {
         // The model gives no progress of its own, so approach 90% over time.
         const started = performance.now();
         const tick = () => {
           const seconds = (performance.now() - started) / 1000;
-          report({ text: 'Finding the subject', percent: 10 + 80 * (1 - Math.exp(-seconds / 6)) });
+          report({ text: 'Finding the subject', percent: 10 + 80 * (1 - Math.exp(-seconds / 12)) });
         };
         tick();
         timer = window.setInterval(tick, 200);
-      } else if (data.key === 'compute:mask' || data.key === 'compute:encode') {
+      } else if (data.key === 'refine') {
         window.clearInterval(timer);
-        report({ text: 'Cutting it out', percent: 95 });
+        report({ text: 'Sharpening the edges', percent: 95 });
       }
     };
     active.postMessage({ file, device: on } satisfies Request);

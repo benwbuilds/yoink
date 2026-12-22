@@ -93,9 +93,22 @@ body.dragging .drop, body.dragging .frame { outline: 4px dashed var(--ink); outl
   background: repeating-conic-gradient(var(--check-b) 0 25%, var(--check-a) 0 50%) 0 0 / 20px 20px;
   --split: 50%;
 }
-.stage img { display: block; width: 100%; height: 100%; }
+.stage img, .stage canvas { display: block; width: 100%; height: 100%; }
 .after { position: absolute; inset: 0; background-position: center; background-size: cover; }
 .compare .before { clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+/* While touching up, the original shows faintly behind the cutout. */
+.editing .after { z-index: 1; background: none !important; }
+.editing .before { clip-path: none; opacity: 0.3; }
+.editing canvas { touch-action: none; cursor: crosshair; }
+.ring {
+  position: absolute;
+  z-index: 2;
+  translate: -50% -50%;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000;
+  pointer-events: none;
+}
 .handle {
   position: absolute;
   inset: 0 auto 0 var(--split);
@@ -159,7 +172,11 @@ fieldset {
   border: 0;
 }
 legend { padding: 0; font-weight: 600; }
-fieldset label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.tools input[type="range"] { width: 120px; accent-color: #0a8a39; }
+[aria-pressed="true"] { background: var(--ink); color: var(--page); }
+#hint { margin: 10px 0 0; color: var(--muted); }
+fieldset label, .tools label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
 input[type="radio"] { width: 20px; height: 20px; margin: 0; accent-color: #0a8a39; }
 input[type="color"] { width: 56px; height: 44px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: none; }
 #meta { color: var(--muted); }
@@ -177,5 +194,5 @@ footer {
 }
 @media (max-width: 480px) {
   .drop { min-height: 280px; }
-  .row button { flex: 1 1 100%; }
+  .row > button { flex: 1 1 100%; }
 }
