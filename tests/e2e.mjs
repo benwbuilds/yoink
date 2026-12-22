@@ -1,0 +1,230 @@
+// Usage: node tests/e2e.mjs [--url URL] [--image FILE] [--real] [--device cpu|gpu]
+//
+// By default the model is replaced with a stand-in and the model host is never
+// contacted. Pass --real to use the real model, ideally with a photo as --image.
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { chromium } from 'playwright-core';
+import { serveFakeModel } from './fake-model.mjs';
+
+const { values: args } = parseArgs({
+  options: {
+    url: { type: 'string', default: 'http://localhost:4173' },
+    image: { type: 'string' },
+    real: { type: 'boolean', default: false },
+    device: { type: 'string', default: 'cpu' },
+    channel: { type: 'string', default: 'msedge' },
+  },
+});
+const out = `test-output/${args.device}${args.real ? '-real' : ''}`;
+mkdirSync(out, { recursive: true });
+
+const browser = await chromium.launch({ channel: args.channel });
+const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+if (!args.real) await context.route('https://staticimgly.com/**', serveFakeModel);
+if (args.device === 'cpu') {
+  await context.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
+}
+const page = await context.newPage();
+page.setDefaultTimeout(args.real ? 300_000 : 30_000);
+
+const limit = setTimeout(() => {
+  console.error('\nFAILED: time limit reached');
+  process.exitCode = 1;
+  void browser.close();
+}, args.real ? 600_000 : 75_000);
+
+const requests = [];
+const problems = [];
+context.on('request', (r) => requests.push(r));
+page.on('pageerror', (e) => problems.push(String(e)));
+page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(m.text()); });
+
+const pass = (text) => console.log(`ok  ${text}`);
+const errorText = () => page.locator('#error').innerText();
+
+/** Draws a test picture in the page: a red disc on blue. */
+const draw = (width, height, type = 'image/png') =>
+  page.evaluate(async ([w, h, t]) => {
+    const canvas = new OffscreenCanvas(w, h);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#1030c0';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#e02010';
+    ctx.arc(w / 2, h / 2, Math.min(w, h) / 3, 0, 7);
+    ctx.fill();
+    return [...new Uint8Array(await (await canvas.convertToBlob({ type: t })).arrayBuffer())];
+  }, [width, height, type]).then((bytes) => Buffer.from(bytes));
+
+const choose = (name, mimeType, buffer) => page.setInputFiles('#file', { name, mimeType, buffer });
+
+async function save(name) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
+  await download.saveAs(`${out}/${name}`);
+  const png = readFileSync(`${out}/${name}`);
+  assert.equal(png.toString('latin1', 1, 4), 'PNG');
+  const info = await page.evaluate(async (b64) => {
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([data], { type: 'image/png' }));
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    const { data: px } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+    let clear = 0;
+    let solid = 0;
+    for (let i = 3; i < px.length; i += 4) { if (px[i] === 0) clear++; if (px[i] > 250) solid++; }
+    const at = (x, y) => [...px.slice((y * bitmap.width + x) * 4, (y * bitmap.width + x) * 4 + 4)];
+    const total = px.length / 4;
+    return {
+      corner: at(2, 2),
+      middle: at(bitmap.width >> 1, bitmap.height >> 1),
+      clear: clear / total,
+      solid: solid / total,
+    };
+  }, png.toString('base64'));
+  return { file: download.suggestedFilename(), width: png.readUInt32BE(16), height: png.readUInt32BE(20), colourType: png[25], ...info };
+}
+
+try {
+  await page.goto(args.url);
+  assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+  pass('page is cross-origin isolated');
+  await page.screenshot({ path: `${out}/1-empty.png`, fullPage: true });
+
+  // Friendly errors
+  await choose('notes.png', 'image/png', Buffer.from('not really an image'));
+  await page.waitForSelector('#error:visible');
+  assert.match(await errorText(), /isn't supported/);
+  await page.evaluate(() => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(41 * 1024 * 1024)], 'huge.png', { type: 'image/png' }));
+    dispatchEvent(new DragEvent('drop', { dataTransfer: files, cancelable: true }));
+  });
+  await page.waitForFunction(() => document.getElementById('error').textContent.includes('41 MB'));
+  await choose('wide.png', 'image/png', await draw(16_500, 20));
+  await page.waitForFunction(() => document.getElementById('error').textContent.includes('too large'));
+  const good = await draw(300, 200);
+  await choose('broken.png', 'image/png', good.subarray(0, 20));
+  await page.waitForFunction(() => document.getElementById('error').textContent.includes('damaged'));
+  pass('friendly errors: wrong type, 41 MB, too many pixels, damaged');
+
+  // Paste, drop and each file type
+  for (const [event, type] of [['paste', 'image/webp'], ['drop', 'image/jpeg']]) {
+    await page.evaluate(([e, t, bytes]) => {
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array(bytes)], 'x', { type: t }));
+      dispatchEvent(e === 'paste'
+        ? new ClipboardEvent('paste', { clipboardData: files, cancelable: true })
+        : new DragEvent('drop', { dataTransfer: files, cancelable: true }));
+    }, [event, type, [...(await draw(300, 200, type))]]);
+    await page.waitForSelector('#yoink:visible');
+    assert.equal(await page.locator('#error').isVisible(), false);
+    if (event === 'paste') {
+      await page.reload();
+    }
+  }
+  pass('paste (WebP) and drop (JPG)');
+
+  // The main flow
+  const [width, height] = [1637, 1091];
+  const input = args.image ? readFileSync(args.image) : await draw(width, height);
+  await choose('holiday.photo.png', 'image/png', input);
+  await page.waitForFunction(() => document.getElementById('before').naturalWidth > 300);
+  const size = await page.evaluate(() => {
+    const img = document.getElementById('before');
+    return [img.naturalWidth, img.naturalHeight];
+  });
+  await page.evaluate(() => {
+    window.steps = [];
+    new MutationObserver(() => window.steps.push(document.getElementById('stepText').textContent))
+      .observe(document.getElementById('stepText'), { childList: true });
+  });
+  const started = Date.now();
+  await page.click('#yoink');
+  await Promise.race([
+    page.waitForSelector('#download:visible'),
+    page.waitForSelector('#error:visible').then(async () => { throw new Error(await errorText()); }),
+  ]);
+  const meta = await page.locator('#meta').innerText();
+  assert.match(meta, args.device === 'gpu' ? /graphics card/ : /processor/);
+  pass(`background removed in ${Date.now() - started} ms: ${meta}`);
+  const steps = await page.evaluate(() => window.steps);
+  assert.ok(steps.some((s) => s.startsWith('Downloading')) && steps.includes('Finding the subject'), String(steps));
+  pass(`progress steps: ${[...new Set(steps)].join(' > ')}`);
+
+  const png = await save('transparent.png');
+  assert.deepEqual([png.width, png.height], size);
+  assert.equal(png.colourType, 6);
+  assert.ok(png.clear > 0.02 && png.solid > 0.02, JSON.stringify(png));
+  assert.equal(png.file, 'holiday.photo-yoinked.png');
+  if (!args.image) {
+    assert.equal(png.corner[3], 0);
+    assert.equal(png.middle[3], 255);
+  }
+  pass(`PNG is ${png.width} x ${png.height} RGBA, ${Math.round(png.clear * 100)}% fully transparent`);
+
+  // Slider
+  await page.locator('#slider').fill('25');
+  assert.equal(await page.evaluate(() => document.getElementById('stage').style.getPropertyValue('--split')), '25%');
+  await page.screenshot({ path: `${out}/2-result.png`, fullPage: true });
+  pass('before/after slider');
+
+  // Backgrounds
+  await page.check('input[value="color"]');
+  await page.locator('#color').fill('#ffcc00');
+  const coloured = await save('colour.png');
+  assert.deepEqual([coloured.width, coloured.height, coloured.clear], [...size, 0]);
+  if (!args.image) assert.deepEqual(coloured.corner, [255, 204, 0, 255]);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.check('input[value="image"]')]);
+  await chooser.setFiles({ name: 'bg.png', mimeType: 'image/png', buffer: await draw(400, 400) });
+  await page.waitForFunction(() => document.getElementById('after').style.backgroundImage.includes('blob:'));
+  const pictured = await save('picture.png');
+  assert.deepEqual([pictured.width, pictured.height, pictured.clear], [...size, 0]);
+  if (!args.image) assert.deepEqual(pictured.corner, [16, 48, 192, 255]);
+  pass('solid colour and image backgrounds');
+
+  // Phone layout
+  await page.setViewportSize({ width: 360, height: 740 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: `${out}/3-phone.png`, fullPage: true });
+  pass('no sideways scrolling at 360 px');
+
+  // Privacy: every network request is a body-less GET to this site or the model host
+  const network = requests.filter((r) => /^https?:/.test(r.url()));
+  const allowed = new Set([new URL(args.url).host, 'staticimgly.com']);
+  for (const r of network) {
+    assert.equal(r.method(), 'GET', r.url());
+    assert.equal(r.postData(), null, r.url());
+    assert.ok(allowed.has(new URL(r.url()).host), r.url());
+  }
+  assert.ok(network.some((r) => r.url().startsWith('https://staticimgly.com/')), 'worker requests were not observed');
+  pass(`${network.length} network requests, all GET with no body, hosts: ${[...new Set(network.map((r) => new URL(r.url()).host))].join(', ')}`);
+
+  assert.deepEqual(problems, []);
+  pass('no console errors or warnings');
+
+  // Failed download, then a retry that works
+  if (!args.real) {
+    const fresh = await context.newPage();
+    let offline = true;
+    await fresh.route('https://staticimgly.com/**', (r) =>
+      offline ? r.fulfill({ contentType: 'text/html', body: 'blocked', headers: { 'access-control-allow-origin': '*' } }) : serveFakeModel(r));
+    await fresh.goto(args.url);
+    await fresh.setInputFiles('#file', { name: 'a.png', mimeType: 'image/png', buffer: good });
+    await fresh.click('#yoink');
+    await fresh.waitForSelector('#error:visible');
+    assert.match(await fresh.locator('#error').innerText(), /couldn't be downloaded/);
+    offline = false;
+    await fresh.click('#yoink');
+    await fresh.waitForSelector('#download:visible');
+    pass('failed model download is explained, and retrying works');
+  }
+  console.log(`\nPASSED (${args.real ? 'real model' : 'STAND-IN model'}, ${args.device})`);
+} catch (error) {
+  await page.screenshot({ path: `${out}/failure.png`, fullPage: true }).catch(() => {});
+  console.error('\nFAILED', error, '\nConsole:', problems);
+  process.exitCode = 1;
+} finally {
+  clearTimeout(limit);
+  await browser.close();
+}

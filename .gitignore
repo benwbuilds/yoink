@@ -1,0 +1,8 @@
+node_modules
+dist
+.vercel
+.env*
+*.local
+*.log
+test-output
+.DS_Store
