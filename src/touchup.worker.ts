@@ -1,5 +1,5 @@
 import * as ort from 'onnxruntime-web/wasm';
-import { blur, COUNT, createRefiner, SIZE } from './refine.ts';
+import { blur, COUNT, createRefiner, SIZE, smoothOutline } from './refine.ts';
 import { loadModels, readScene, selectObjects, type Models, type Scene } from './segment.ts';
 
 export interface Prepare {
@@ -19,6 +19,8 @@ export interface Start {
   highlight: ImageData;
   width: number;
   height: number;
+  /** How much the cutout was enlarged from the original. */
+  scale: number;
 }
 export interface Patch {
   type: 'patch';
@@ -52,7 +54,7 @@ async function prepare({ fitted, width, height }: Prepare) {
   scene = await readScene(models, fitted.data, width, height);
 }
 
-async function start({ action, picture, cutout, highlight, width, height }: Start): Promise<Area | undefined> {
+async function start({ action, picture, cutout, highlight, width, height, scale }: Start): Promise<Area | undefined> {
   const mask = new Float32Array(COUNT);
   const marked = new Uint8Array(COUNT);
   const candidate = new Uint8Array(COUNT);
@@ -90,9 +92,10 @@ async function start({ action, picture, cutout, highlight, width, height }: Star
     width: Math.min(width, Math.ceil(((right + 1) * width) / SIZE)) - x,
     height: Math.min(height, Math.ceil(((bottom + 1) * height) / SIZE)) - y,
   };
-  const refine = createRefiner(mask, picture.data, width, height);
+  const refine = createRefiner(mask, picture.data, width, height, scale);
   finish = ({ original, current }) => {
     refine(original, y, x);
+    smoothOutline(original, scale);
     for (let row = 0; row < box.height; row++) {
       const line = Math.min(SIZE - 1, Math.floor(((y + row + 0.5) * SIZE) / height)) * SIZE;
       for (let column = 0; column < box.width; column++) {

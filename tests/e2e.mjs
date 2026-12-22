@@ -68,8 +68,11 @@ const draw = (width, height, type = 'image/png', leftover = false) =>
 const choose = (name, mimeType, buffer) => page.setInputFiles('#file', { name, mimeType, buffer });
 
 async function save(name) {
+  const editing = await page.locator('#done').isVisible();
+  if (editing) await page.click('#done');
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
   await download.saveAs(`${out}/${name}`);
+  if (editing) await page.click('#edit');
   const png = readFileSync(`${out}/${name}`);
   assert.equal(png.toString('latin1', 1, 4), 'PNG');
   const info = await page.evaluate(async (b64) => {
@@ -204,7 +207,7 @@ try {
   await page.click('#undo');
   const undone = await save('undone.png');
   assert.deepEqual([undone.corner[3], undone.middle[3]], [png.corner[3], png.middle[3]]);
-  await page.click('#edit');
+  await page.click('#done');
   pass('touch-up brush restores, erases and undoes');
 
   // Backgrounds
@@ -240,6 +243,25 @@ try {
 
   assert.deepEqual(problems, []);
   pass('no console errors or warnings');
+
+  // Small pictures: smooth, enlarged edges, and the original size on request
+  if (!args.image) {
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.check('input[value="none"]');
+    await page.click('#again');
+    await choose('small.jpg', 'image/jpeg', await draw(400, 300, 'image/jpeg'));
+    await page.click('#yoink');
+    await page.waitForSelector('#download:visible');
+    const large = await save('small-large.png');
+    assert.deepEqual([large.width, large.height], [1600, 1200]);
+    const soft = large.partial / (2 * Math.PI * 400);
+    const area = (large.solid * 1600 * 1200) / (Math.PI * 400 ** 2);
+    assert.ok(soft > 0.8 && soft < 4 && Math.abs(area - 1) < 0.02, `softness ${soft}, area ${area}`);
+    await page.selectOption('#outSize', 'original');
+    const small = await save('small-original.png');
+    assert.deepEqual([small.width, small.height, small.corner[3], small.middle[3]], [400, 300, 0, 255]);
+    pass(`small picture enlarged with a smooth ${soft.toFixed(1)} px edge, or saved at its original size`);
+  }
 
   // Smart touch-up: a rough highlight removes all of a leftover, and only that
   if (!args.image) {

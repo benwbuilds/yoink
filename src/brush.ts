@@ -28,6 +28,7 @@ export class Brush {
   private history: (Stroke | Change)[] = [];
   private base?: ImageBitmap;
   private original?: ImageBitmap;
+  private enlarged = 1;
   private pattern?: CanvasPattern;
   private active?: Stroke;
   private busy = false;
@@ -77,10 +78,21 @@ export class Brush {
   async load(original: Blob, cutout: Blob) {
     this.clear();
     const [full, base] = await Promise.all([createImageBitmap(original), createImageBitmap(cutout)]);
-    this.canvas.width = base.width;
-    this.canvas.height = base.height;
+    const { width, height } = base;
+    this.canvas.width = width;
+    this.canvas.height = height;
+    this.enlarged = width / full.width;
     this.original = full;
-    this.pattern = this.ctx.createPattern(full, 'no-repeat')!;
+    if (this.enlarged > 1) {
+      // Match the cutout's size, so that one can be painted onto the other.
+      const larger = new OffscreenCanvas(width, height);
+      const ctx = context(larger);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(full, 0, 0, width, height);
+      full.close();
+      this.original = larger.transferToImageBitmap();
+    }
+    this.pattern = this.ctx.createPattern(this.original, 'no-repeat')!;
     this.base = base;
     this.ctx.drawImage(base, 0, 0);
     // Strokes use full-size coordinates, whatever the overlay's own shape.
@@ -181,6 +193,7 @@ export class Brush {
         highlight: this.shrink(this.highlight),
         width: this.canvas.width,
         height: this.canvas.height,
+        scale: this.enlarged,
       });
       if (area) {
         const { x, y, width, height } = area;

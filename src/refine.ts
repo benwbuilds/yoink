@@ -191,11 +191,11 @@ const FIELDS = 11;
  * follow the picture's own edges, using all three colours. Edge pixels are a
  * mix of subject and background, so the background's share is then removed.
  */
-export function createRefiner(mask: Float32Array, small: Uint8ClampedArray, width: number, height: number) {
+export function createRefiner(mask: Float32Array, small: Uint8ClampedArray, width: number, height: number, scale = 1) {
   const rgb = splitChannels(small);
 
-  // Three pixels of the picture, measured on the mask.
-  const edge = clamp(Math.round((3 * SIZE) / Math.max(width, height)), 4, 12);
+  // Three pixels of the original picture, measured on the mask.
+  const edge = clamp(Math.round((3 * scale * SIZE) / Math.max(width, height)), 4, 12);
   const wide = blur(mask, edge * 2);
 
   const { slopes, offsets } = guidedFilter(createGuide(rgb, 4), mask, EPSILON);
@@ -265,7 +265,7 @@ export function createRefiner(mask: Float32Array, small: Uint8ClampedArray, widt
         const distance = dr * dr + dg * dg + db * db;
         // If the two colours are alike, colour says nothing, so trust the mask.
         const trust = v[CLEAN] * smoothstep(0.01, 0.06, distance);
-        if (alpha > 0 && trust > 0) {
+        if (trust > 0) {
           const share = clamp(
             ((red - v[SUBJECT]) * dr + (green - v[SUBJECT + 1]) * dg + (blue - v[SUBJECT + 2]) * db) / distance,
           );
@@ -279,4 +279,50 @@ export function createRefiner(mask: Float32Array, small: Uint8ClampedArray, widt
       }
     }
   };
+}
+
+/** Small pictures are enlarged by this much, so their cut edges can be smooth. */
+export function enlargement(width: number, height: number): number {
+  const longest = Math.max(width, height);
+  return longest >= 1600 ? 1 : Math.min(4, 2048 / longest);
+}
+
+/**
+ * Smooths the outline. Following a picture pixel by pixel leaves steps and
+ * stray dots, so this averages the outline, then tightens it to a clean edge
+ * about two pixels wide.
+ */
+export function smoothOutline({ data, width, height }: ImageData, scale: number) {
+  const radius = Math.max(1, Math.round(1.3 * scale));
+  const span = radius * 2 + 1;
+  let from = new Uint8ClampedArray(width * height);
+  let to = new Uint8ClampedArray(width * height);
+  for (let i = 0; i < from.length; i++) from[i] = data[i * 4 + 3];
+  const sums = new Int32Array(width);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let start = 0; start < from.length; start += width) {
+      const at = (x: number) => from[start + Math.min(width - 1, Math.max(0, x))];
+      let sum = 0;
+      for (let x = -radius; x <= radius; x++) sum += at(x);
+      for (let x = 0; x < width; x++) {
+        to[start + x] = sum / span;
+        sum += at(x + radius + 1) - at(x - radius);
+      }
+    }
+    [from, to] = [to, from];
+    const addRow = (row: number, sign: number) => {
+      const start = Math.min(height - 1, Math.max(0, row)) * width;
+      for (let x = 0; x < width; x++) sums[x] += sign * from[start + x];
+    };
+    sums.fill(0);
+    for (let y = -radius; y <= radius; y++) addRow(y, 1);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) to[y * width + x] = sums[x] / span;
+      addRow(y + radius + 1, 1);
+      addRow(y - radius, -1);
+    }
+    [from, to] = [to, from];
+  }
+  const gain = Math.max(1.5, radius);
+  for (let i = 0; i < from.length; i++) data[i * 4 + 3] = (from[i] - 127.5) * gain + 127.5;
 }

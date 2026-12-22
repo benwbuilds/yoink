@@ -86,3 +86,19 @@ export async function compose(cutout: Blob, background: string | Blob): Promise<
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Encoding failed'))), 'image/png'),
   );
 }
+
+/** Changes a picture's size smoothly. */
+export async function resize(picture: Blob, width: number, height: number): Promise<Blob> {
+  const image = await createImageBitmap(picture);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('No canvas context');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, width, height);
+  image.close();
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Encoding failed'))), 'image/png'),
+  );
+}

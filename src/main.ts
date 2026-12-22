@@ -1,5 +1,5 @@
 import { Brush, type Mode } from './brush';
-import { compose, FriendlyError, loadImage, type LoadedImage } from './image';
+import { compose, FriendlyError, loadImage, resize, type LoadedImage } from './image';
 import { cancel, Cancelled, remove } from './remover';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -18,6 +18,7 @@ const before = $<HTMLImageElement>('before');
 const canvas = $<HTMLCanvasElement>('cutout');
 const ring = $('ring');
 const size = $<HTMLInputElement>('size');
+const outSize = $<HTMLSelectElement>('outSize');
 const undo = $<HTMLButtonElement>('undo');
 const smart = $<HTMLInputElement>('smart');
 const brush = new Brush(canvas, $<HTMLCanvasElement>('highlight'), {
@@ -25,7 +26,7 @@ const brush = new Brush(canvas, $<HTMLCanvasElement>('highlight'), {
   thinking(busy) {
     stage.classList.toggle('thinking', busy);
     undo.disabled = busy || !brush.edited;
-    download.disabled = busy;
+    $<HTMLButtonElement>('done').disabled = busy;
     showHint(busy);
   },
   nothing: () =>
@@ -43,6 +44,7 @@ let cutout: Blob | undefined;
 
 function show(next: State) {
   state = next;
+  document.body.classList.toggle('active', next !== 'empty');
   drop.hidden = next !== 'empty';
   work.hidden = next === 'empty';
   $('ready').hidden = next !== 'ready';
@@ -64,9 +66,8 @@ function showHint(busy = false) {
 
 function setEditing(on: boolean) {
   stage.classList.toggle('editing', on);
-  $('edit').setAttribute('aria-pressed', String(on));
-  $('edit').textContent = on ? 'Finish touching up' : 'Touch up';
-  $('tools').hidden = $('hint').hidden = !on;
+  $('tools').hidden = !on;
+  $('result').hidden = on || state !== 'done';
   $('highlight').hidden = !on;
   showHint();
   if (on && brush.smart) brush.prepare();
@@ -128,8 +129,13 @@ async function yoink() {
     });
     cutout = result.cutout;
     await brush.load(image.file, cutout);
+    const larger = canvas.width > image.width;
+    $('sizeChoice').hidden = !larger;
+    outSize.options[0].text = `Large, ${canvas.width} × ${canvas.height}`;
+    outSize.options[1].text = `Original, ${image.width} × ${image.height}`;
+    outSize.value = 'large';
     $('meta').textContent =
-      `${image.width} × ${image.height} pixels, processed on your ${result.device === 'gpu' ? 'graphics card' : 'processor'}`;
+      `${image.width} × ${image.height} pixels, done on your ${result.device === 'gpu' ? 'graphics card' : 'processor'}`;
     setSplit(50);
     updateBackground();
     show('done');
@@ -169,6 +175,9 @@ async function save() {
       if (!backdrop) throw new FriendlyError('Choose a background image first.');
       png = await compose(current, backdrop.file);
     }
+    if (canvas.width > image.width && outSize.value === 'original') {
+      png = await resize(png, image.width, image.height);
+    }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(png);
     link.download = `${image.name}-yoinked.png`;
@@ -188,7 +197,20 @@ $('again').onclick = startOver;
 download.onclick = save;
 slider.oninput = () => setSplit(Number(slider.value));
 color.oninput = updateBackground;
-$('edit').onclick = () => setEditing(!stage.classList.contains('editing'));
+$('edit').onclick = () => {
+  setEditing(true);
+  $('done').focus({ preventScroll: true });
+};
+$('done').onclick = () => {
+  setEditing(false);
+  $('edit').focus({ preventScroll: true });
+};
+addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'z' && stage.classList.contains('editing')) {
+    event.preventDefault();
+    brush.undo();
+  }
+});
 undo.onclick = () => brush.undo();
 smart.onchange = () => {
   brush.smart = smart.checked;
@@ -270,3 +292,7 @@ addEventListener('paste', (event) => {
     void useFile(file);
   }
 });
+
+// Focus moves to the next button by itself. Only outline it for keyboard users.
+addEventListener('pointerdown', () => document.body.classList.add('pointer'), true);
+addEventListener('keydown', () => document.body.classList.remove('pointer'), true);

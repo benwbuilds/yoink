@@ -1,5 +1,5 @@
 import { removeBackground } from '@imgly/background-removal';
-import { createRefiner, fillHoles, merge, SIZE } from './refine';
+import { createRefiner, enlargement, fillHoles, merge, SIZE, smoothOutline } from './refine';
 
 export type Device = 'gpu' | 'cpu';
 export interface Request {
@@ -36,9 +36,16 @@ async function runModel(pixels: ImageData, device: Device) {
   return new Uint8ClampedArray(await output.arrayBuffer());
 }
 
+/** Writes only the middle of a strip, leaving out its margins. */
+function putArguments([rows, start, skip, height]: [ImageData, number, number, number], width: number) {
+  return [rows, 0, start, 0, skip, width, height] as const;
+}
+
 async function cutOut(file: Blob, device: Device) {
   const source = await createImageBitmap(file);
-  const { width, height } = source;
+  const scale = enlargement(source.width, source.height);
+  const width = Math.round(source.width * scale);
+  const height = Math.round(source.height * scale);
 
   const small = context(SIZE, SIZE);
   small.ctx.fillStyle = '#fff';
@@ -58,15 +65,24 @@ async function cutOut(file: Blob, device: Device) {
   post({ type: 'progress', key: 'refine', current: 0, total: 1 });
 
   const full = context(width, height);
-  full.ctx.drawImage(source, 0, 0);
+  full.ctx.drawImage(source, 0, 0, width, height);
   source.close();
-  const refine = createRefiner(mask, pixels.data, width, height);
-  // Working in strips keeps memory use low for large photos.
-  for (let top = 0; top < height; top += 256) {
-    const rows = full.ctx.getImageData(0, top, width, Math.min(256, height - top));
-    refine(rows, top);
-    full.ctx.putImageData(rows, 0, top);
+  const refine = createRefiner(mask, pixels.data, width, height, scale);
+  // Strips overlap, so smoothing sees past their ends without needing the
+  // whole of a large photo in memory at once.
+  const margin = 16;
+  const strips: [ImageData, number, number, number][] = [];
+  for (let top = 0; top < height; top += 512) {
+    const start = Math.max(0, top - margin);
+    const end = Math.min(height, top + 512 + margin);
+    const rows = full.ctx.getImageData(0, start, width, end - start);
+    // The previous strip has to be read by this one before it is replaced.
+    if (strips.length > 0) full.ctx.putImageData(...putArguments(strips.pop()!, width));
+    refine(rows, start);
+    smoothOutline(rows, scale);
+    strips.push([rows, start, top - start, Math.min(512, height - top)]);
   }
+  full.ctx.putImageData(...putArguments(strips.pop()!, width));
   return { cutout: await full.canvas.convertToBlob({ type: 'image/png' }), empty };
 }
 
